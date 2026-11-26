@@ -358,7 +358,7 @@ function formatAuthorizationList(value: Array<Authorization>): Array<Array<strin
             formatNumber(a.chainId, "chainId"),
             a.address,
             formatNumber(a.nonce, "nonce"),
-            formatNumber(a.signature.yParity, "yParity"),
+            formatNumber(a.signature._yParity, "yParity"),
             toBeArray(a.signature.r),
             toBeArray(a.signature._s)
         ];

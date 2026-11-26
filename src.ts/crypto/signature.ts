@@ -68,6 +68,10 @@ export class Signature {
     #v: 27 | 28;
     #networkV: null | bigint;
 
+    // An out-of-range yParity (2 through 255), only possible for
+    // EIP-7702 Authorization List signatures; null otherwise.
+    #invalidYParity: null | number;
+
     /**
      *  The ``r`` value for a signature.
      *
@@ -106,6 +110,7 @@ export class Signature {
      *  Returns true if the Signature is valid for [[link-eip-2]] signatures.
      */
     isValid(): boolean {
+        if (this.#invalidYParity != null) { return false; }
         const s = BigInt(this.#s);
         return (s <= BN_N_2);
     }
@@ -120,11 +125,15 @@ export class Signature {
      *  It is normalized to the values ``27`` or ``28`` for legacy
      *  purposes.
      */
-    get v(): 27 | 28 { return this.#v; }
+    get v(): 27 | 28 {
+        assertArgument(this.#invalidYParity == null, "invalid yParity; use ._yParity", "yParity", this.#invalidYParity);
+        return this.#v;
+    }
     set v(value: BigNumberish) {
         const v = getNumber(value, "value");
         assertArgument(v === 27 || v === 28, "invalid v", "v", value);
         this.#v = v;
+        this.#invalidYParity = null;
     }
 
     /**
@@ -150,6 +159,20 @@ export class Signature {
      */
     get yParity(): 0 | 1 {
         return (this.v === 27) ? 0: 1;
+    }
+
+    /**
+     *  Return the ``yParity``, unchecked for validity.
+     *
+     *  This should generally not be used and is for situations where
+     *  an out-of-range ``yParity`` might be relevant, such as invalid
+     *  [[link-eip-7702]] Authorization List signatures, which are
+     *  permitted in a block (the authorization is skipped during
+     *  execution) as long as the value fits in a uint8.
+     */
+    get _yParity(): number {
+        if (this.#invalidYParity != null) { return this.#invalidYParity; }
+        return (this.#v === 27) ? 0: 1;
     }
 
     /**
@@ -186,6 +209,7 @@ export class Signature {
         this.#s = s;
         this.#v = v;
         this.#networkV = null;
+        this.#invalidYParity = null;
     }
 
     /**
@@ -197,6 +221,8 @@ export class Signature {
      */
     getCanonical(): Signature {
         if (this.isValid()) { return this; }
+
+        assertArgument(this.#invalidYParity == null, "cannot canonicalize signature with invalid yParity", "yParity", this.#invalidYParity);
 
         // Compute the canonical signature; s' = N - s, v = !v
         const s = BN_N - BigInt(this._s);
@@ -213,8 +239,9 @@ export class Signature {
      *  Returns a new identical [[Signature]].
      */
     clone(): Signature {
-        const clone = new Signature(_guard, this.r, this._s, this.v);
+        const clone = new Signature(_guard, this.r, this._s, this.#v);
         if (this.networkV) { clone.#networkV = this.networkV; }
+        clone.#invalidYParity = this.#invalidYParity;
         return clone;
     }
 
@@ -222,6 +249,13 @@ export class Signature {
      *  Returns a representation that is compatible with ``JSON.stringify``.
      */
     toJSON(): any {
+        if (this.#invalidYParity != null) {
+            return {
+                _type: "signature", networkV: null,
+                r: this.r, s: this._s, yParity: this.#invalidYParity
+            };
+        }
+
         const networkV = this.networkV;
         return {
             _type: "signature",
@@ -235,6 +269,9 @@ export class Signature {
     }
 
     toString(): string {
+        if (this.#invalidYParity != null) {
+            return `Signature { r: ${ this.r }, s: ${ this._s }, yParity: ${ this.#invalidYParity }, valid: false }`;
+        }
         if (this.isValid()) {
             return `Signature { r: ${ this.r }, s: ${ this._s }, v: ${ this.v } }`;
         }
@@ -373,6 +410,7 @@ export class Signature {
         })(sig.s, sig.yParityAndS);
 
         // Get v; by any means necessary (we check consistency below)
+        let invalidYParity: null | number = null;
         const { networkV, v } = (function(_v?: BigNumberish, yParityAndS?: string, yParity?: Numeric): { networkV?: bigint, v: 27 | 28 } {
             if (_v != null) {
                 const v = getBigInt(_v);
@@ -388,11 +426,18 @@ export class Signature {
             }
 
             if (yParity != null) {
-                switch (getNumber(yParity, "sig.yParity")) {
+                const value = getNumber(yParity, "sig.yParity");
+                switch (value) {
                     case 0: return { v: 27 };
                     case 1: return { v: 28 };
                 }
-                assertError(false, "invalid yParity");
+
+                // EIP-7702 Authorization List signatures may carry any
+                // uint8 yParity and still be included in a block; such
+                // a signature can never be valid (see isValid).
+                assertError(value >= 2 && value <= 255, "invalid yParity");
+                invalidYParity = value;
+                return { v: 27 };
             }
 
             assertError(false, "missing v");
@@ -400,10 +445,11 @@ export class Signature {
 
         const result = new Signature(_guard, r, s, v);
         if (networkV) { result.#networkV =  networkV; }
+        result.#invalidYParity = invalidYParity;
 
         // If multiple of v, yParity, yParityAndS we given, check they match
-        assertError(sig.yParity == null || getNumber(sig.yParity, "sig.yParity") === result.yParity, "yParity mismatch");
-        assertError(sig.yParityAndS == null || sig.yParityAndS === result.yParityAndS, "yParityAndS mismatch");
+        assertError(sig.yParity == null || getNumber(sig.yParity, "sig.yParity") === result._yParity, "yParity mismatch");
+        assertError(invalidYParity != null || sig.yParityAndS == null || sig.yParityAndS === result.yParityAndS, "yParityAndS mismatch");
 
         return result;
     }
